@@ -1,19 +1,52 @@
-import { useState } from "react";
 import { TaskControlCard } from "@/components/task-control-card";
 import { ProgressCard } from "@/components/progress-card";
 import { BotList } from "@/components/bot-list";
 import { Mic } from "lucide-react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import type { TaskState } from "@shared/schema";
+import type { Bot } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
+
+interface MicTaskStatusResponse {
+  success: boolean;
+  taskStatus: {
+    isRunning: boolean;
+    totalEligible: number;
+    completed: number;
+    connected?: number; // Legacy field, may not be present
+    remaining: number;
+    failed: number;
+    eligibleBots: number;
+    activeConnections: Array<{
+      connectionId: string;
+      botName: string;
+      onMic: boolean;
+      uptime: number;
+      lastActivity: number;
+    }>;
+  };
+}
+
+interface MembershipStatusResponse {
+  success: boolean;
+  isChecking: boolean;
+  totalBots: number;
+  completed: number;
+  failed: number;
+  bots: Bot[];
+}
 
 export default function MicTaskPage() {
   const { toast } = useToast();
   
-  const { data: taskState } = useQuery<TaskState>({
+  const { data: taskResponse } = useQuery<MicTaskStatusResponse>({
     queryKey: ['/api/mic-task/status'],
-    refetchInterval: 2000,
+    refetchInterval: 3000,
+  });
+
+  const { data: membershipResponse } = useQuery<MembershipStatusResponse>({
+    queryKey: ['/api/membership/status'],
+    refetchInterval: 3000,
   });
 
   const startMutation = useMutation({
@@ -22,8 +55,12 @@ export default function MicTaskPage() {
       queryClient.invalidateQueries({ queryKey: ['/api/mic-task/status'] });
       toast({ title: "Mic task started" });
     },
-    onError: () => {
-      toast({ title: "Failed to start task", variant: "destructive" });
+    onError: (error: any) => {
+      toast({ 
+        title: "Failed to start task", 
+        description: error.message || "Unknown error",
+        variant: "destructive" 
+      });
     },
   });
 
@@ -38,9 +75,24 @@ export default function MicTaskPage() {
     },
   });
 
-  const isRunning = taskState?.status === 'running';
-  const progress = taskState?.progress || { completed: 0, processing: 0, failed: 0, total: 0 };
-  const bots = taskState?.bots || [];
+  const taskStatus = taskResponse?.taskStatus;
+  const isRunning = taskStatus?.isRunning || false;
+  const completed = taskStatus?.completed || 0;
+  const connected = taskStatus?.activeConnections?.length || 0;
+  const failed = taskStatus?.failed || 0;
+  const total = taskStatus?.totalEligible || taskStatus?.eligibleBots || 0;
+
+  // Debug log - remove after testing
+  console.log('Mic Task Debug:', { taskResponse, taskStatus, total, totalEligible: taskStatus?.totalEligible });
+
+  // Filter eligible bots from membership data
+  // Eligible = member AND has not completed mic task yet
+  const allBots = membershipResponse?.bots || [];
+  const eligibleBots = allBots.filter(bot => 
+    bot.hasOwnProperty('membership') && 
+    (bot as any).membership === true && 
+    !(bot as any).micTime
+  );
 
   return (
     <div className="space-y-6">
@@ -53,7 +105,17 @@ export default function MicTaskPage() {
         <TaskControlCard
           title="Mic Task"
           status={isRunning ? "Running" : "Idle"}
-          onStart={() => startMutation.mutate()}
+          onStart={() => {
+            if (eligibleBots.length === 0) {
+              toast({ 
+                title: "No eligible bots", 
+                description: "Run membership check first to find eligible bots",
+                variant: "destructive" 
+              });
+              return;
+            }
+            startMutation.mutate();
+          }}
           onStop={() => stopMutation.mutate()}
           isRunning={isRunning}
           icon={Mic}
@@ -61,15 +123,16 @@ export default function MicTaskPage() {
         />
 
         <ProgressCard
-          completed={progress.completed}
-          processing={progress.processing}
-          total={progress.total}
+          completed={completed}
+          processing={connected}
+          failed={failed}
+          total={total || 1}
         />
       </div>
 
       <BotList
         title="Eligible Bots"
-        bots={bots}
+        bots={eligibleBots}
         emptyMessage="Run membership check first"
         iconColor="bg-warning/20 text-warning"
       />

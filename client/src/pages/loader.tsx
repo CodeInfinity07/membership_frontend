@@ -8,29 +8,65 @@ import { Label } from "@/components/ui/label";
 import { User, Link as LinkIcon, LogIn, LogOut } from "lucide-react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import type { TaskState } from "@shared/schema";
+import type { Bot } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
+
+interface LoaderBot extends Bot {
+  connecting?: boolean;
+  connected?: boolean;
+  joining?: boolean;
+  joined?: boolean;
+  failed?: boolean;
+}
+
+interface LoaderStatusResponse {
+  success: boolean;
+  loaderStatus: {
+    isRunning: boolean;
+    isConnecting: boolean;
+    isJoining: boolean;
+    totalBots: number;
+    availableBots: number;
+    connected: number;
+    joined: number;
+    failed: number;
+    clubCode: string;
+    bots: LoaderBot[];
+    sourceFile: string;
+    activeConnections: any[];
+  };
+}
 
 export default function LoaderPage() {
   const { toast } = useToast();
   const [clubCode, setClubCode] = useState("2341357");
   const [botCount, setBotCount] = useState("");
   
-  const { data: taskState } = useQuery<TaskState>({
+  const { data: response } = useQuery<LoaderStatusResponse>({
     queryKey: ['/api/loader/status'],
     refetchInterval: 2000,
   });
 
+  const loaderStatus = response?.loaderStatus;
+
   const connectMutation = useMutation({
     mutationFn: () => {
-      return apiRequest('POST', '/api/loader/connect', { clubCode, botCount });
+      const payload: any = { clubCode };
+      if (botCount.trim()) {
+        payload.botCount = parseInt(botCount);
+      }
+      return apiRequest('POST', '/api/loader/connect', payload);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/loader/status'] });
       toast({ title: "Bots connecting" });
     },
-    onError: () => {
-      toast({ title: "Failed to connect bots", variant: "destructive" });
+    onError: (error: any) => {
+      toast({ 
+        title: "Failed to connect bots", 
+        description: error.message || "Unknown error",
+        variant: "destructive" 
+      });
     },
   });
 
@@ -56,11 +92,24 @@ export default function LoaderPage() {
     },
   });
 
-  const bots = taskState?.bots || [];
-  const connectedBots = bots.filter(b => b.status === 'connected');
-  const joiningBots = bots.filter(b => b.status === 'joining');
-  const isRunning = taskState?.status === 'running';
-  const hasConnected = connectedBots.length > 0 || joiningBots.length > 0;
+  const bots = loaderStatus?.bots || [];
+  const isRunning = loaderStatus?.isRunning || false;
+  const isConnecting = loaderStatus?.isConnecting || false;
+  const isJoining = loaderStatus?.isJoining || false;
+  const connected = loaderStatus?.connected || 0;
+  const joined = loaderStatus?.joined || 0;
+  const failed = loaderStatus?.failed || 0;
+  const totalBots = loaderStatus?.totalBots || 0;
+  const availableBots = loaderStatus?.availableBots || 0;
+
+  // Determine status text
+  let statusText = 'Idle';
+  if (isConnecting) statusText = 'Connecting';
+  else if (isJoining) statusText = 'Joining Club';
+  else if (isRunning) statusText = 'Running';
+
+  // Join button should be enabled when all bots connected and not joining
+  const canJoin = isRunning && !isJoining && connected > 0 && connected === totalBots;
 
   return (
     <div className="space-y-6">
@@ -90,6 +139,7 @@ export default function LoaderPage() {
                 placeholder="Enter club code..."
                 className="font-mono"
                 data-testid="input-club-code"
+                disabled={isRunning}
               />
             </div>
 
@@ -106,6 +156,7 @@ export default function LoaderPage() {
                 min="1"
                 className="font-mono"
                 data-testid="input-bot-count"
+                disabled={isRunning}
               />
             </div>
 
@@ -114,31 +165,31 @@ export default function LoaderPage() {
                 Status
               </div>
               <div className="font-semibold font-mono" data-testid="text-loader-status">
-                {isRunning ? (joiningBots.length > 0 ? 'Joining Club' : 'Connected') : 'Idle'}
+                {statusText}
               </div>
             </div>
 
             <div className="space-y-2">
               <Button
                 onClick={() => connectMutation.mutate()}
-                disabled={isRunning || connectMutation.isPending}
+                disabled={isRunning || connectMutation.isPending || !clubCode.trim()}
                 className="w-full"
                 variant="default"
                 data-testid="button-connect"
               >
                 <LinkIcon className="h-4 w-4 mr-2" />
-                Connect Bots
+                {connectMutation.isPending ? "Connecting..." : "Connect Bots"}
               </Button>
 
               <Button
                 onClick={() => joinMutation.mutate()}
-                disabled={!hasConnected || joiningBots.length > 0 || joinMutation.isPending}
+                disabled={!canJoin || joinMutation.isPending}
                 className="w-full"
                 variant="default"
                 data-testid="button-join"
               >
                 <LogIn className="h-4 w-4 mr-2" />
-                Join Club
+                {joinMutation.isPending ? "Joining..." : "Join Club"}
               </Button>
 
               <Button
@@ -149,13 +200,19 @@ export default function LoaderPage() {
                 data-testid="button-stop"
               >
                 <LogOut className="h-4 w-4 mr-2" />
-                Stop & Leave
+                {stopMutation.isPending ? "Stopping..." : "Stop & Leave"}
               </Button>
             </div>
           </CardContent>
         </Card>
 
         <div className="space-y-4">
+          <ProgressCard
+            completed={joined}
+            processing={connected}
+            total={Math.max(totalBots, 1)}
+          />
+
           <Card>
             <CardHeader className="pb-4">
               <CardTitle className="text-base">Connection Stats</CardTitle>
@@ -167,7 +224,7 @@ export default function LoaderPage() {
                     Connected
                   </div>
                   <div className="font-semibold font-mono text-info" data-testid="text-connected">
-                    {connectedBots.length}
+                    {connected}
                   </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
@@ -175,7 +232,7 @@ export default function LoaderPage() {
                     Joined
                   </div>
                   <div className="font-semibold font-mono text-success" data-testid="text-joined">
-                    {joiningBots.length}
+                    {joined}
                   </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
@@ -183,7 +240,7 @@ export default function LoaderPage() {
                     Total
                   </div>
                   <div className="font-semibold font-mono" data-testid="text-total">
-                    {bots.length}
+                    {totalBots}
                   </div>
                 </div>
                 <div className="rounded-md bg-muted p-3">
@@ -191,7 +248,7 @@ export default function LoaderPage() {
                     Failed
                   </div>
                   <div className="font-semibold font-mono text-destructive" data-testid="text-failed">
-                    0
+                    {failed}
                   </div>
                 </div>
               </div>
@@ -208,7 +265,15 @@ export default function LoaderPage() {
                   Target Club
                 </div>
                 <div className="font-semibold font-mono" data-testid="text-target-club">
-                  {isRunning ? clubCode : 'Not Set'}
+                  {loaderStatus?.clubCode || 'Not Set'}
+                </div>
+              </div>
+              <div className="rounded-md bg-muted p-3">
+                <div className="text-xs text-muted-foreground uppercase tracking-wide mb-1">
+                  Available Bots
+                </div>
+                <div className="font-semibold font-mono" data-testid="text-available-bots">
+                  {availableBots > 0 ? `${totalBots} / ${availableBots}` : availableBots}
                 </div>
               </div>
             </CardContent>

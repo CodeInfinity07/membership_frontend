@@ -8,33 +8,63 @@ import { Label } from "@/components/ui/label";
 import { UserCog, Info } from "lucide-react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import type { Bot, TaskState } from "@shared/schema";
+import type { Bot } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
+
+interface NameChangeResult {
+  bot: string;
+  success: boolean;
+  newName?: string;
+  error?: string;
+}
+
+interface NameChangeStatusResponse {
+  success: boolean;
+  nameChangeStatus: {
+    isRunning: boolean;
+    totalEligible: number;
+    completed: number;
+    failed: number;
+    processing: number;
+    namesList: string[];
+    results: NameChangeResult[];
+    eligibleBots: number;
+  };
+}
 
 export default function NameChangePage() {
   const { toast } = useToast();
   const [names, setNames] = useState("");
   
-  const { data: taskState } = useQuery<TaskState>({
+  const { data: response } = useQuery<NameChangeStatusResponse>({
     queryKey: ['/api/name-change/status'],
-    refetchInterval: 2000,
+    refetchInterval: 3000,
   });
 
-  const { data: membershipResults } = useQuery<{ members: Bot[], nonMembers: Bot[] }>({
-    queryKey: ['/api/membership/results'],
-  });
+  const nameChangeStatus = response?.nameChangeStatus;
 
   const startMutation = useMutation({
     mutationFn: () => {
-      const namesList = names.split('\n').filter(n => n.trim());
+      const namesList = names.split('\n')
+        .map(n => n.trim())
+        .filter(n => n.length > 0);
+      
+      if (namesList.length === 0) {
+        throw new Error('Please enter at least one name');
+      }
+      
       return apiRequest('POST', '/api/name-change/start', { names: namesList });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/name-change/status'] });
       toast({ title: "Name change started" });
     },
-    onError: () => {
-      toast({ title: "Failed to start name change", variant: "destructive" });
+    onError: (error: any) => {
+      toast({ 
+        title: "Failed to start name change", 
+        description: error.message || "Unknown error",
+        variant: "destructive" 
+      });
     },
   });
 
@@ -49,11 +79,31 @@ export default function NameChangePage() {
     },
   });
 
-  const isRunning = taskState?.status === 'running';
-  const progress = taskState?.progress || { completed: 0, processing: 0, failed: 0, total: 0 };
-  const results = taskState?.bots || [];
-  const namesList = names.split('\n').filter(n => n.trim());
-  const eligibleCount = membershipResults?.members?.length || 0;
+  const isRunning = nameChangeStatus?.isRunning || false;
+  const completed = nameChangeStatus?.completed || 0;
+  const processing = nameChangeStatus?.processing || 0;
+  const failed = nameChangeStatus?.failed || 0;
+  const total = nameChangeStatus?.totalEligible || 0;
+  const results = nameChangeStatus?.results || [];
+  const eligibleCount = nameChangeStatus?.eligibleBots || 0;
+  
+  // Count names in textarea
+  const namesList = names.split('\n')
+    .map(n => n.trim())
+    .filter(n => n.length > 0);
+
+  // Transform results into Bot format for BotList component
+  const resultBots: Bot[] = results.map((result, index) => ({
+    name: result.bot,
+    key: `result-${index}`,
+    ep: '',
+    gc: '',
+    snuid: '',
+    ui: '',
+    // Add status info for display
+    status: result.success ? 'member' : 'non-member',
+    statusText: result.success ? result.newName || 'Changed' : 'Failed',
+  } as any));
 
   return (
     <div className="space-y-6">
@@ -66,7 +116,17 @@ export default function NameChangePage() {
         <TaskControlCard
           title="Name Change Control"
           status={isRunning ? "Running" : "Idle"}
-          onStart={() => startMutation.mutate()}
+          onStart={() => {
+            if (names.trim().length === 0) {
+              toast({ 
+                title: "No names entered", 
+                description: "Please enter at least one name",
+                variant: "destructive" 
+              });
+              return;
+            }
+            startMutation.mutate();
+          }}
           onStop={() => stopMutation.mutate()}
           isRunning={isRunning}
           icon={UserCog}
@@ -83,16 +143,22 @@ export default function NameChangePage() {
               placeholder="Enter names, one per line...&#10;Example:&#10;Alice&#10;Bob&#10;Charlie"
               className="font-mono text-sm min-h-[120px] resize-none"
               data-testid="input-names"
+              disabled={isRunning}
             />
+            {namesList.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {namesList.length} name{namesList.length !== 1 ? 's' : ''} entered
+              </p>
+            )}
           </div>
         </TaskControlCard>
 
         <div className="space-y-4">
           <ProgressCard
-            completed={progress.completed}
-            processing={progress.processing}
-            failed={progress.failed}
-            total={progress.total}
+            completed={completed}
+            processing={processing}
+            failed={failed}
+            total={Math.max(total, 1)}
           />
 
           <Card>
@@ -126,7 +192,7 @@ export default function NameChangePage() {
 
       <BotList
         title="Name Change Results"
-        bots={results}
+        bots={resultBots}
         emptyMessage="Start name change to see results"
         iconColor="bg-info/20 text-info"
       />

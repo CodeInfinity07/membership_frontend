@@ -1,19 +1,45 @@
-import { useState, useEffect } from "react";
 import { TaskControlCard } from "@/components/task-control-card";
 import { ProgressCard } from "@/components/progress-card";
 import { BotList } from "@/components/bot-list";
 import { MessageSquare } from "lucide-react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import type { Bot, TaskState } from "@shared/schema";
+import type { Bot } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
+
+interface MessageTaskStatusResponse {
+  success: boolean;
+  taskStatus: {
+    isRunning: boolean;
+    totalEligible: number;
+    completed: number;
+    processing: number;
+    remaining: number;
+    failed: number;
+    eligibleBots: number;
+  };
+}
+
+interface MembershipStatusResponse {
+  success: boolean;
+  isChecking: boolean;
+  totalBots: number;
+  completed: number;
+  failed: number;
+  bots: Bot[];
+}
 
 export default function MessagesPage() {
   const { toast } = useToast();
   
-  const { data: taskState } = useQuery<TaskState>({
+  const { data: taskResponse } = useQuery<MessageTaskStatusResponse>({
     queryKey: ['/api/message-task/status'],
-    refetchInterval: 2000,
+    refetchInterval: 3000,
+  });
+
+  const { data: membershipResponse } = useQuery<MembershipStatusResponse>({
+    queryKey: ['/api/membership/status'],
+    refetchInterval: 3000,
   });
 
   const startMutation = useMutation({
@@ -22,8 +48,12 @@ export default function MessagesPage() {
       queryClient.invalidateQueries({ queryKey: ['/api/message-task/status'] });
       toast({ title: "Message task started" });
     },
-    onError: () => {
-      toast({ title: "Failed to start task", variant: "destructive" });
+    onError: (error: any) => {
+      toast({ 
+        title: "Failed to start task", 
+        description: error.message || "Unknown error",
+        variant: "destructive" 
+      });
     },
   });
 
@@ -38,9 +68,21 @@ export default function MessagesPage() {
     },
   });
 
-  const isRunning = taskState?.status === 'running';
-  const progress = taskState?.progress || { completed: 0, processing: 0, failed: 0, total: 0 };
-  const bots = taskState?.bots || [];
+  const taskStatus = taskResponse?.taskStatus;
+  const isRunning = taskStatus?.isRunning || false;
+  const completed = taskStatus?.completed || 0;
+  const processing = taskStatus?.processing || 0;
+  const failed = taskStatus?.failed || 0;
+  const total = taskStatus?.totalEligible || 0;
+
+  // Filter eligible bots from membership data
+  // Eligible = member AND has not completed message task yet
+  const allBots = membershipResponse?.bots || [];
+  const eligibleBots = allBots.filter(bot => 
+    bot.hasOwnProperty('membership') && 
+    (bot as any).membership === true && 
+    !(bot as any).message
+  );
 
   return (
     <div className="space-y-6">
@@ -53,7 +95,17 @@ export default function MessagesPage() {
         <TaskControlCard
           title="Message Task"
           status={isRunning ? "Running" : "Idle"}
-          onStart={() => startMutation.mutate()}
+          onStart={() => {
+            if (eligibleBots.length === 0) {
+              toast({ 
+                title: "No eligible bots", 
+                description: "Run membership check first to find eligible bots",
+                variant: "destructive" 
+              });
+              return;
+            }
+            startMutation.mutate();
+          }}
           onStop={() => stopMutation.mutate()}
           isRunning={isRunning}
           icon={MessageSquare}
@@ -61,15 +113,16 @@ export default function MessagesPage() {
         />
 
         <ProgressCard
-          completed={progress.completed}
-          processing={progress.processing}
-          total={progress.total}
+          completed={completed}
+          processing={processing}
+          failed={failed}
+          total={Math.max(total, 1)}
         />
       </div>
 
       <BotList
         title="Eligible Bots"
-        bots={bots}
+        bots={eligibleBots}
         emptyMessage="Run membership check first"
         iconColor="bg-success/20 text-success"
       />

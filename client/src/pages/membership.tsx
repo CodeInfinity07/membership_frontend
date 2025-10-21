@@ -11,13 +11,38 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import type { Bot } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
 
+interface MembershipStatusResponse {
+  success: boolean;
+  isChecking: boolean;
+  totalBots: number;
+  completed: number;
+  failed: number;
+  bots: Bot[];
+  summary: {
+    total: number;
+    members: number;
+    messageComplete: number;
+    micComplete: number;
+  };
+}
+
 export default function MembershipPage() {
   const { toast } = useToast();
   const [clubCode, setClubCode] = useState("");
   
-  const { data: results } = useQuery<{ members: Bot[], nonMembers: Bot[] }>({
-    queryKey: ['/api/membership/results'],
+  const { data: statusData } = useQuery<MembershipStatusResponse>({
+    queryKey: ['/api/membership/status'],
+    refetchInterval: 3000, // Poll every 3 seconds
   });
+
+  // Transform the data to separate members and non-members
+  const memberBots = statusData?.bots?.filter(bot => 
+    bot.hasOwnProperty('membership') && (bot as any).membership === true
+  ) || [];
+  
+  const nonMemberBots = statusData?.bots?.filter(bot => 
+    bot.hasOwnProperty('membership') && (bot as any).membership === false
+  ) || [];
 
   const updateClubMutation = useMutation({
     mutationFn: () => apiRequest('POST', '/api/config/club-code', { clubCode }),
@@ -37,10 +62,10 @@ export default function MembershipPage() {
       return response.json();
     },
     onSuccess: (data: any) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/membership/results'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/membership/status'] });
       toast({ 
-        title: "Membership check complete", 
-        description: `${data.members} members, ${data.nonMembers} non-members` 
+        title: "Membership check started", 
+        description: `Checking ${data.totalBots} bots` 
       });
     },
     onError: () => {
@@ -48,16 +73,14 @@ export default function MembershipPage() {
     },
   });
 
-  const memberBots = results?.members || [];
-  const nonMemberBots = results?.nonMembers || [];
-  const isChecking = checkMutation.isPending;
-  const totalChecked = memberBots.length + nonMemberBots.length;
-  const totalBots = totalChecked;
+  const isChecking = statusData?.isChecking || checkMutation.isPending;
+  const totalChecked = (statusData?.completed || 0);
+  const totalBots = statusData?.totalBots || 0;
   
-  const msgPerms = memberBots.filter(b => b.msgPerm).length;
-  const micPerms = memberBots.filter(b => b.micPerm).length;
-  const bothPerms = memberBots.filter(b => b.msgPerm && b.micPerm).length;
-  const noPerms = memberBots.filter(b => !b.msgPerm && !b.micPerm).length;
+  const msgPerms = memberBots.filter(b => (b as any).message).length;
+  const micPerms = memberBots.filter(b => (b as any).micTime).length;
+  const bothPerms = memberBots.filter(b => (b as any).message && (b as any).micTime).length;
+  const noPerms = memberBots.filter(b => !(b as any).message && !(b as any).micTime).length;
 
   return (
     <div className="space-y-6">
@@ -114,19 +137,19 @@ export default function MembershipPage() {
               <div className="space-y-2">
                 <Button
                   onClick={() => checkMutation.mutate()}
-                  disabled={isChecking}
+                  disabled={isChecking || !clubCode}
                   className="w-full"
                   data-testid="button-check"
                 >
                   <UserCheck className="h-4 w-4 mr-2" />
-                  Start Check
+                  {isChecking ? "Checking..." : "Start Check"}
                 </Button>
 
                 <Button
                   variant="default"
                   className="w-full"
                   data-testid="button-refresh"
-                  onClick={() => queryClient.invalidateQueries({ queryKey: ['/api/membership/results'] })}
+                  onClick={() => queryClient.invalidateQueries({ queryKey: ['/api/membership/status'] })}
                 >
                   <RefreshCw className="h-4 w-4 mr-2" />
                   Refresh
@@ -139,8 +162,8 @@ export default function MembershipPage() {
         <div className="space-y-4">
           <ProgressCard
             completed={totalChecked}
-            processing={isChecking ? 10 : 0}
-            total={Math.max(totalChecked, isChecking ? 10 : 0)}
+            processing={isChecking ? 1 : 0}
+            total={Math.max(totalBots, 1)}
           />
 
           <Card>
